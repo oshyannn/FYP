@@ -228,6 +228,7 @@ def start_dynamic_scan(scan_id):
 
 
 @bp.get("/scans/<uuid:scan_id>/dynamic")
+@limiter.exempt
 @auth_required("user", "extension")
 def get_dynamic_scan(scan_id):
     r = scans.get_one(g.user["id"], scan_id)
@@ -238,6 +239,7 @@ def get_dynamic_scan(scan_id):
 
 
 @bp.post("/internal/dynamic-scans/<uuid:job_id>/callback")
+@limiter.exempt
 def dynamic_scan_callback(job_id):
     """Secured internal callback invoked by Azure Container Apps Job scanner workers on completion."""
     secret = dynamic_scanner.SCANNER_CALLBACK_SECRET

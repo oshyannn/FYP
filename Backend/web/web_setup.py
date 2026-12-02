@@ -21,6 +21,14 @@ def init_web(app):
         RATELIMIT_STORAGE_URI="memory://",       # single process; use Redis if you ever run several workers
     )
     db.init_pool(config.DATABASE_URL)
+
+    # Load authenticated user BEFORE limiter.init_app(app) so rate_limit_key() can key by g.user["id"]
+    @app.before_request
+    def _load_user():
+        g.user = None
+        if request.endpoint not in (None, "static", "health_endpoint"):
+            load_current_user()                  # no Authorization header = no database work
+
     limiter.init_app(app)
 
     from web.controllers.api_auth import bp
@@ -85,12 +93,6 @@ def init_web(app):
                 resp.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
                 resp.headers["Access-Control-Max-Age"] = "86400"
             return resp
-
-    @app.before_request
-    def _load_user():
-        g.user = None
-        if request.endpoint not in (None, "static", "health_endpoint"):
-            load_current_user()                  # no Authorization header = no database work
 
     @app.after_request
     def _headers(resp):

@@ -2,6 +2,7 @@ from dotenv import load_dotenv
 
 load_dotenv()                      # reads Backend/.env
 
+import os
 import sys
 from pathlib import Path
 
@@ -15,8 +16,9 @@ import config
 from aidev.detection.detector import analyze
 
 app = Flask(__name__)
-# Trust X-Forwarded-For / X-Forwarded-Proto / X-Forwarded-Host from Azure Container Apps ingress
-app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_port=1)
+# Trust X-Forwarded-For / X-Forwarded-Proto / X-Forwarded-Host from Azure Container Apps Envoy (2 hops by default)
+_x_for = int(os.getenv("PROXY_X_FOR", "2"))
+app.wsgi_app = ProxyFix(app.wsgi_app, x_for=_x_for, x_proto=1, x_host=1, x_port=1)
 
 
 @app.route("/health", methods=["GET"])

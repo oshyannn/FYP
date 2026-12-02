@@ -191,24 +191,35 @@ export default function DynamicScanCard({
   const [starting, setStarting] = useState(false);
   const [err, setErr] = useState("");
   const wasActiveRef = useRef(false);
+  const inFlightRef = useRef(false);
+  const onSessionEndRef = useRef(onSessionEnd);
+  const onCompletedRef = useRef(onCompleted);
+  onSessionEndRef.current = onSessionEnd;
+  onCompletedRef.current = onCompleted;
 
   const fetchStatus = useCallback(async () => {
-    const res = await api.get(`/api/scans/${scanId}/dynamic`);
-    setLoading(false);
-    if (res.status === 401) {
-      onSessionEnd?.();
-      return;
-    }
-    if (res.status === 200) {
-      const next = (res.data.dynamic as DynamicJob) ?? null;
-      const isActive = next?.status === "queued" || next?.status === "running";
-      if (wasActiveRef.current && !isActive && next && (next.status === "completed" || next.status === "partial")) {
-        onCompleted?.();
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
+    try {
+      const res = await api.get(`/api/scans/${scanId}/dynamic`);
+      setLoading(false);
+      if (res.status === 401) {
+        onSessionEndRef.current?.();
+        return;
       }
-      wasActiveRef.current = isActive;
-      setJob(next);
+      if (res.status === 200) {
+        const next = (res.data.dynamic as DynamicJob) ?? null;
+        const isActive = next?.status === "queued" || next?.status === "running";
+        if (wasActiveRef.current && !isActive && next && (next.status === "completed" || next.status === "partial")) {
+          onCompletedRef.current?.();
+        }
+        wasActiveRef.current = isActive;
+        setJob(next);
+      }
+    } finally {
+      inFlightRef.current = false;
     }
-  }, [scanId, onSessionEnd, onCompleted]);
+  }, [scanId]);
 
   useEffect(() => {
     fetchStatus();
@@ -216,9 +227,9 @@ export default function DynamicScanCard({
 
   useEffect(() => {
     if (!job || (job.status !== "queued" && job.status !== "running")) return;
-    const t = window.setInterval(fetchStatus, 2000);
+    const t = window.setInterval(fetchStatus, 3000);
     return () => window.clearInterval(t);
-  }, [job, fetchStatus]);
+  }, [job?.status, fetchStatus]);
 
   async function start() {
     if (starting) return;

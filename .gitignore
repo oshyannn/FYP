@@ -21,6 +21,9 @@ AIDev/experiments/*.joblib
 # ---- build output and local files
 DesktopApp/dist/
 DesktopApp/release/
+Extension/*.zip
+Extension/chrome.zip
+*.exe
 migrate_manifest.json
 progress.txt
 
