@@ -9,11 +9,19 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "AIDev"))
 
 from flask import Flask, request, jsonify
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 import config
 from aidev.detection.detector import analyze
 
 app = Flask(__name__)
+# Trust X-Forwarded-For / X-Forwarded-Proto / X-Forwarded-Host from Azure Container Apps ingress
+app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_port=1)
+
+
+@app.route("/health", methods=["GET"])
+def health_endpoint():
+    return jsonify({"status": "ok", "auth_ready": config.auth_ready()}), 200
 
 
 @app.route("/analyze", methods=["POST"])

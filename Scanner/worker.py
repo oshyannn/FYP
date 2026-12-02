@@ -13,6 +13,8 @@ import socket
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 import uuid
 from urllib.parse import urlsplit
 
@@ -28,6 +30,31 @@ MAX_SCRIPTS = int(os.getenv("SCAN_MAX_SCRIPTS", "100"))
 MAX_DOM_BYTES = int(os.getenv("SCAN_MAX_DOM_BYTES", str(1024 * 1024)))
 MAX_OUTPUT_BYTES = int(os.getenv("SCAN_MAX_OUTPUT_BYTES", str(2 * 1024 * 1024)))
 ALLOW_PRIVATE = os.getenv("ALLOW_PRIVATE_FIXTURES", "0") == "1"
+CALLBACK_URL = os.getenv("CALLBACK_URL", "").strip()
+CALLBACK_TOKEN = os.getenv("SCANNER_CALLBACK_TOKEN", "").strip()
+
+
+def _emit_result(payload: dict) -> None:
+    """In cloud mode (CALLBACK_URL set), POSTs JSON to the secured Backend callback; otherwise writes stdout."""
+    encoded = json.dumps(payload).encode("utf-8")
+    if CALLBACK_URL:
+        headers = {"Content-Type": "application/json"}
+        if CALLBACK_TOKEN:
+            headers["X-Scanner-Token"] = CALLBACK_TOKEN
+        for attempt in range(3):
+            try:
+                req = urllib.request.Request(CALLBACK_URL, data=encoded, headers=headers, method="POST")
+                with urllib.request.urlopen(req, timeout=20) as resp:
+                    if 200 <= resp.status < 300:
+                        return
+            except Exception as exc:
+                sys.stderr.write(f"callback attempt {attempt + 1} failed: {exc}\n")
+                sys.stderr.flush()
+                if attempt < 2:
+                    time.sleep(1.5 * (attempt + 1))
+        return
+    sys.stdout.write(encoded.decode("utf-8"))
+    sys.stdout.flush()
 
 
 _DNS_CACHE: dict[str, bool] = {}
@@ -162,8 +189,7 @@ def scan(url: str, scan_id: str, allow_private: bool = False) -> dict:
                     result["status"] = "partial" if result["dom"]["snapshot_captured"] or req_count > 0 else "timed_out"
                 if "Browser exceeded runtime budget; partial results returned." not in result["limitations"]:
                     result["limitations"].append("Browser exceeded runtime budget; partial results returned.")
-                sys.stdout.write(json.dumps(result))
-                sys.stdout.flush()
+                _emit_result(result)
                 os._exit(0)
 
             timer = threading.Timer(TOTAL_BUDGET_S, _watchdog)
@@ -381,13 +407,12 @@ def scan(url: str, scan_id: str, allow_private: bool = False) -> dict:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--url", default=os.getenv("SCAN_URL", ""))
+    ap.add_argument("--url", default=os.getenv("TARGET_URL") or os.getenv("SCAN_URL", ""))
     ap.add_argument("--scan-id", default=os.getenv("SCAN_ID", str(uuid.uuid4())))
     ap.add_argument("--allow-private", action="store_true")
     args = ap.parse_args()
     out = scan(args.url, args.scan_id, allow_private=args.allow_private or ALLOW_PRIVATE)
-    sys.stdout.write(json.dumps(out))
-    sys.stdout.flush()
+    _emit_result(out)
     os._exit(0)
 
 

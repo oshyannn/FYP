@@ -5,7 +5,7 @@ console.log("Background running...");
 const MISSING = ["tabs", "webNavigation", "notifications", "storage", "downloads", "declarativeNetRequest"].filter((p) => !chrome[p]);
 if (MISSING.length) console.error("manifest.json is missing permissions: " + MISSING.join(", ") + " (add them to \"permissions\", then reload the extension)");
 
-const API_BASE = "http://127.0.0.1:5000";   // keep in sync with Extension/ui/src/config.ts
+importScripts("api-config.js");       // defines API_BASE (configured at build time via VITE_API_BASE_URL)
 const API = API_BASE + "/analyze";
 const ICON = chrome.runtime.getURL("icons/icon128.png");
 const QUICK_MS = 700;                 // answered within this -> decide at once (whitelist/blacklist hits are instant)
@@ -79,7 +79,7 @@ refreshBadge();
 
 // Scan history is NOT kept in the browser any more: every recorded scan is saved to the signed-in account (POST /api/scans)
 // and is read in the desktop app, which needs a login. Anything an older version left in this browser is removed.
-try { Promise.resolve(chrome.storage.local.remove("history")).catch(() => {}); } catch {}
+try { Promise.resolve(chrome.storage.local.remove("history")).catch(() => { }); } catch { }
 function toStatus(d) {
     if (!d || !d.has_data) return "unknown";
     return d.status === "Safe" ? "safe" : d.status === "Suspicious" ? "suspicious" : "malicious";   // "Restricted" (adult) counts as blocked
@@ -178,7 +178,7 @@ async function mapHas(key, host) {
     } catch { return false; }
 }
 async function mapAdd(key, host, ms) {
-    try { await mapAddUnsafe(key, host, ms); } catch {}
+    try { await mapAddUnsafe(key, host, ms); } catch { }
 }
 async function mapAddUnsafe(key, host, ms) {
     const m = (await chrome.storage.local.get(key))[key] || {};
@@ -192,7 +192,7 @@ async function mapDel(key, host) {
         const m = (await chrome.storage.local.get(key))[key] || {};
         delete m[host];
         await chrome.storage.local.set({ [key]: m });
-    } catch {}
+    } catch { }
 }
 const GOOD_MS = 3 * 24 * 3600 * 1000;       // a clean site skips the waiting page for 3 days, but is still checked every time
 const DL_ALLOW_MS = 30 * 24 * 3600 * 1000;
@@ -201,7 +201,7 @@ const DL_ALLOW_MS = 30 * 24 * 3600 * 1000;
 function rememberIfClean(url, data) {
     if (!data) return;
     const clean = !data.has_data || (data.status === "Safe" && !["whitelist", "trusted-suffix"].includes(data.source));
-    if (clean) { try { mapAdd("good", new URL(url).hostname, GOOD_MS); } catch {} }
+    if (clean) { try { mapAdd("good", new URL(url).hostname, GOOD_MS); } catch { } }
 }
 
 const isBlockable = (d) => !!d && d.has_data && (d.status === "Malicious" || d.status === "Restricted");
@@ -251,7 +251,7 @@ chrome.webNavigation?.onBeforeNavigate.addListener(async (d) => {
     if (await isAllowed(d.url)) return;
 
     const p = analyze(d.url, { record: true });
-    p.catch(() => {});                              // handled below; avoids an unhandled-rejection warning
+    p.catch(() => { });                              // handled below; avoids an unhandled-rejection warning
     const host = new URL(d.url).hostname;
     if (settings.backgroundScan || await mapHas("good", host)) {
         // Scan in background (or known clean recently): let the page load first; if a threat is found, stop browsing via act().
@@ -259,7 +259,7 @@ chrome.webNavigation?.onBeforeNavigate.addListener(async (d) => {
             if (isBlockable(data) || (data && data.status === "Suspicious")) mapDel("good", host);
             else rememberIfClean(d.url, data);
             act(d.tabId, d.url, data);
-        }).catch(() => {});
+        }).catch(() => { });
         return;
     }
     let data;
@@ -302,8 +302,12 @@ chrome.runtime.onMessage.addListener((msg, sender, send) => {
     if (typeof msg.url !== "string" || !/^https?:\/\//i.test(msg.url)) { send({ ok: false, error: { code: "bad_url", message: "Enter a valid http(s) address." } }); return; }
     analyze(msg.url, { force: !!msg.force, record: !!msg.record, kind: msg.kind === "manual" ? "manual" : "auto" })
         .then((data) => send({ ok: true, verdict: toVerdict(msg.url, data) }))
-        .catch((err) => send({ ok: false, error: { code: err.code || (err.name === "AbortError" ? "timeout" : "offline"), status: err.status || 0,
-            message: err.status ? err.message : err.name === "AbortError" ? "The check took too long. Try again." : "Can't reach the SafeBrowse server. Is the backend running?" } }));
+        .catch((err) => send({
+            ok: false, error: {
+                code: err.code || (err.name === "AbortError" ? "timeout" : "offline"), status: err.status || 0,
+                message: err.status ? err.message : err.name === "AbortError" ? "The check took too long. Try again." : "Can't reach the SafeBrowse server. Is the backend running?"
+            }
+        }));
     return true;
 });
 
@@ -399,9 +403,9 @@ let lastGesture = null;                                  // { t, host }
 chrome.runtime.onMessage.addListener((msg, sender) => {
     if (sender.id !== chrome.runtime.id || !msg || msg.type !== "gesture" || !sender.tab) return;
     let host = "";
-    try { host = new URL(sender.url || sender.tab.url).hostname; } catch {}
+    try { host = new URL(sender.url || sender.tab.url).hostname; } catch { }
     lastGesture = { t: Date.now(), host };
-    try { chrome.storage.session.set({ gesture: lastGesture }); } catch {}   // the worker may be asleep next time
+    try { chrome.storage.session.set({ gesture: lastGesture }); } catch { }   // the worker may be asleep next time
 });
 // A click on a real link starts a NAVIGATION at once; the file may only arrive many seconds later (slow server, redirects).
 // So a navigation that began right after a real click is remembered, and a download for that same URL is still "yours".
@@ -412,18 +416,18 @@ async function noteNavigation(d) {
     const g = await recentGesture();
     if (g) {
         userNav = { t: Date.now(), url: d.url, host: g.host };
-        try { chrome.storage.session.set({ userNav }); } catch {}
+        try { chrome.storage.session.set({ userNav }); } catch { }
     }
 }
 async function recentUserNav() {
     let n = userNav;
-    if (!n) { try { n = (await chrome.storage.session.get("userNav")).userNav || null; } catch {} }
+    if (!n) { try { n = (await chrome.storage.session.get("userNav")).userNav || null; } catch { } }
     return n && Date.now() - n.t <= SLOW_MS ? n : null;
 }
 
 async function recentGesture() {
     let g = lastGesture;
-    if (!g) { try { g = (await chrome.storage.session.get("gesture")).gesture || null; } catch {} }
+    if (!g) { try { g = (await chrome.storage.session.get("gesture")).gesture || null; } catch { } }
     return g && Date.now() - g.t <= GESTURE_MS ? g : null;
 }
 
@@ -443,14 +447,14 @@ const asking = new Map();   // id -> { url, finished }: downloads whose question
 function release(id) {
     const go = holding.get(id);
     console.log("release download", id, go ? "(suggest called)" : "(resume fallback)");
-    if (go) { holding.delete(id); try { go(); } catch {} }
-    else chrome.downloads.resume(id).catch(() => {});      // fallback for downloads that were only paused
+    if (go) { holding.delete(id); try { go(); } catch { } }
+    else chrome.downloads.resume(id).catch(() => { });      // fallback for downloads that were only paused
 }
 
 // Stop a download for good. A tiny file may already be finished by the time we decide, so cancel is not enough: delete it too.
 async function discard(id) {
     holding.delete(id);
-    try { await chrome.downloads.cancel(id); } catch {}
+    try { await chrome.downloads.cancel(id); } catch { }
     try {
         const [it] = await chrome.downloads.search({ id });
         if (it && it.state === "complete" && it.exists !== false) await chrome.downloads.removeFile(id);
@@ -493,74 +497,74 @@ chrome.runtime.onMessage.addListener((msg, sender) => {      // the dialog repor
 });
 
 async function guard(item, held) {
-  try {
-    if (!(await getSettings()).realtime) return;      // protection switched off in the popup
-    const src = item.finalUrl || item.url;
-    if (allowedDownloads.has(item.url)) { allowedDownloads.delete(item.url); return; }
-    const web = /^https?:/i.test(src || "");
-    const generated = /^(blob|data):/i.test(src || "");   // a script built the file inside the page: a favourite malware trick
-    if (!web && !generated) return;
-
-    const risky = RISKY_NAME.test(fileName(item)) || RISKY_MIME.test(item.mime || "");
-    if (generated && !risky) return;                // harmless types made by a page (exported csv, saved image...) are left alone
-    if (risky && !held) chrome.downloads.pause(item.id).catch(() => {});   // older fallback: pause (a tiny file may already be finished)
-
-    const fileHost = web ? hostOf(src) : hostOf((src || "").replace(/^blob:/i, ""));
-    let gesture = await recentGesture();           // did a person click / press Enter just before?
-    if (!gesture) {                                // ...or did a click start a navigation to exactly this file (slow network)?
-        const n = await recentUserNav();
-        if (n && (n.url === item.url || n.url === item.finalUrl)) gesture = { t: n.t, host: n.host };
-    }
-    const hosts = [fileHost, hostOf(item.referrer)].filter(Boolean);
-    const [fromSrc, fromPage, fromClick] = await Promise.all([
-        verdictOf(web ? src : null), verdictOf(item.referrer), gesture && gesture.host ? verdictOf("https://" + gesture.host + "/") : null]);
-    const checked = [fromSrc, fromPage, fromClick];
-    const flagged = checked.some((d) => d && d.has_data && (d.status === "Malicious" || d.status === "Suspicious"));
-    const confirmedBad = checked.some((d) => d && d.has_data && d.status === "Malicious");
-    const trusted = checked.some((d) => d && d.status === "Safe" && ["whitelist", "trusted-suffix"].includes(d.source));
-    let allowedSite = false;                         // sites whose downloads you accepted before ("Always allow this site")
-    if (!confirmedBad) for (const h of hosts) if (await mapHas("dlAllow", h)) allowedSite = true;
-    const sameSiteClick = !!gesture && sameSite(fileHost, gesture.host);
-
-    let why = null;                                  // null = allow
-    let soft = false;                                // soft = ask the person (dialog); hard = flagged/malicious source, blocked
-    if (confirmedBad) why = "The source is confirmed malicious.";
-    else if (!risky) { if (flagged && !allowedSite && !trusted) why = "The source site is flagged as risky."; }
-    else if (allowedSite) why = null;
-    else if (flagged) why = "The source site is flagged as risky.";
-    else if (!gesture) { why = "A program/script file started by itself (no click or key press just before)."; soft = true; }
-    else if (generated) { if (!(trusted && sameSiteClick)) { why = "A page script created a program/script file inside your browser."; soft = true; } }
-    else if (!sameSiteClick) { why = `You clicked on ${gesture.host || "a page"}, but the file comes from a different website (${fileHost}).`; soft = true; }
-    console.log("Download decision:", { file: fileName(item), fileHost, clickedOn: gesture && gesture.host, risky, flagged, trusted, allowedSite, blocked: !!why, ask: soft, gesture: !!gesture, why });
-
-    if (!why) {
-        if (risky) chrome.downloads.resume(item.id).catch(() => {});
-        return;
-    }
-    if (soft && await askUser(item, why, hosts, { trusted, fileHost, pageHost: gesture && gesture.host })) return "wait";   // the answer arrives as a message
-    discard(item.id);
-    if (generated) {                                 // cannot be fetched again, so no "download anyway" button
-        await notify("dlg:" + item.id, { type: "basic", iconUrl: ICON, title: "⚠ Download blocked", message: fileName(item) + "\n" + why });
-        return;
-    }
-    const nid = "dl:" + item.id;
-    pendingDownloads[nid] = { url: item.url, hosts };
     try {
-        const s = await chrome.storage.session.get("dl");
-        await chrome.storage.session.set({ dl: { ...(s.dl || {}), [nid]: { url: item.url, hosts } } });
+        if (!(await getSettings()).realtime) return;      // protection switched off in the popup
+        const src = item.finalUrl || item.url;
+        if (allowedDownloads.has(item.url)) { allowedDownloads.delete(item.url); return; }
+        const web = /^https?:/i.test(src || "");
+        const generated = /^(blob|data):/i.test(src || "");   // a script built the file inside the page: a favourite malware trick
+        if (!web && !generated) return;
+
+        const risky = RISKY_NAME.test(fileName(item)) || RISKY_MIME.test(item.mime || "");
+        if (generated && !risky) return;                // harmless types made by a page (exported csv, saved image...) are left alone
+        if (risky && !held) chrome.downloads.pause(item.id).catch(() => { });   // older fallback: pause (a tiny file may already be finished)
+
+        const fileHost = web ? hostOf(src) : hostOf((src || "").replace(/^blob:/i, ""));
+        let gesture = await recentGesture();           // did a person click / press Enter just before?
+        if (!gesture) {                                // ...or did a click start a navigation to exactly this file (slow network)?
+            const n = await recentUserNav();
+            if (n && (n.url === item.url || n.url === item.finalUrl)) gesture = { t: n.t, host: n.host };
+        }
+        const hosts = [fileHost, hostOf(item.referrer)].filter(Boolean);
+        const [fromSrc, fromPage, fromClick] = await Promise.all([
+            verdictOf(web ? src : null), verdictOf(item.referrer), gesture && gesture.host ? verdictOf("https://" + gesture.host + "/") : null]);
+        const checked = [fromSrc, fromPage, fromClick];
+        const flagged = checked.some((d) => d && d.has_data && (d.status === "Malicious" || d.status === "Suspicious"));
+        const confirmedBad = checked.some((d) => d && d.has_data && d.status === "Malicious");
+        const trusted = checked.some((d) => d && d.status === "Safe" && ["whitelist", "trusted-suffix"].includes(d.source));
+        let allowedSite = false;                         // sites whose downloads you accepted before ("Always allow this site")
+        if (!confirmedBad) for (const h of hosts) if (await mapHas("dlAllow", h)) allowedSite = true;
+        const sameSiteClick = !!gesture && sameSite(fileHost, gesture.host);
+
+        let why = null;                                  // null = allow
+        let soft = false;                                // soft = ask the person (dialog); hard = flagged/malicious source, blocked
+        if (confirmedBad) why = "The source is confirmed malicious.";
+        else if (!risky) { if (flagged && !allowedSite && !trusted) why = "The source site is flagged as risky."; }
+        else if (allowedSite) why = null;
+        else if (flagged) why = "The source site is flagged as risky.";
+        else if (!gesture) { why = "A program/script file started by itself (no click or key press just before)."; soft = true; }
+        else if (generated) { if (!(trusted && sameSiteClick)) { why = "A page script created a program/script file inside your browser."; soft = true; } }
+        else if (!sameSiteClick) { why = `You clicked on ${gesture.host || "a page"}, but the file comes from a different website (${fileHost}).`; soft = true; }
+        console.log("Download decision:", { file: fileName(item), fileHost, clickedOn: gesture && gesture.host, risky, flagged, trusted, allowedSite, blocked: !!why, ask: soft, gesture: !!gesture, why });
+
+        if (!why) {
+            if (risky) chrome.downloads.resume(item.id).catch(() => { });
+            return;
+        }
+        if (soft && await askUser(item, why, hosts, { trusted, fileHost, pageHost: gesture && gesture.host })) return "wait";   // the answer arrives as a message
+        discard(item.id);
+        if (generated) {                                 // cannot be fetched again, so no "download anyway" button
+            await notify("dlg:" + item.id, { type: "basic", iconUrl: ICON, title: "⚠ Download blocked", message: fileName(item) + "\n" + why });
+            return;
+        }
+        const nid = "dl:" + item.id;
+        pendingDownloads[nid] = { url: item.url, hosts };
+        try {
+            const s = await chrome.storage.session.get("dl");
+            await chrome.storage.session.set({ dl: { ...(s.dl || {}), [nid]: { url: item.url, hosts } } });
+        } catch (err) {
+            console.error("could not save download info (using memory only):", err);
+        }
+        console.log("Download blocked:", fileName(item), "from", src);
+        await notify(nid, {
+            type: "basic", iconUrl: ICON, title: "⚠ Download blocked",
+            message: fileName(item) + "\n" + why,
+            buttons: [{ title: "Download anyway" }, { title: "Always allow this site" }],
+            requireInteraction: true,
+        });
     } catch (err) {
-        console.error("could not save download info (using memory only):", err);
+        console.error("download guard failed:", err);
     }
-    console.log("Download blocked:", fileName(item), "from", src);
-    await notify(nid, {
-        type: "basic", iconUrl: ICON, title: "⚠ Download blocked",
-        message: fileName(item) + "\n" + why,
-        buttons: [{ title: "Download anyway" }, { title: "Always allow this site" }],
-        requireInteraction: true,
-    });
-  } catch (err) {
-    console.error("download guard failed:", err);
-  }
 }
 
 // Safety net: if a download whose question is still open finishes anyway, delete the file at once.
@@ -585,7 +589,7 @@ if (chrome.downloads?.onDeterminingFilename) {
         }
         holding.set(item.id, () => suggest());                         // keep the file unnamed and unsaved until we have an answer
         const timer = setTimeout(() => { if (holding.has(item.id)) discard(item.id); }, 90000);   // safety net: never hold forever
-        guard(item, true).catch(() => {}).then((r) => {
+        guard(item, true).catch(() => { }).then((r) => {
             if (r === "wait") return;                                   // the dialog is open; its answer calls release() or discard()
             clearTimeout(timer);
             release(item.id);                                           // allowed (or the check failed): let it continue. Blocked ones were already discarded
@@ -599,7 +603,7 @@ if (chrome.downloads?.onDeterminingFilename) {
 chrome.notifications?.onButtonClicked.addListener(async (nid, idx) => {
     if (!nid.startsWith("dl:") || (idx !== 0 && idx !== 1)) return;
     let entry = pendingDownloads[nid];
-    try { entry = ((await chrome.storage.session.get("dl")).dl || {})[nid] || entry; } catch {}
+    try { entry = ((await chrome.storage.session.get("dl")).dl || {})[nid] || entry; } catch { }
     if (entry && /^https?:/i.test(entry.url)) {
         if (idx === 1) for (const h of entry.hosts || []) await mapAdd("dlAllow", h, DL_ALLOW_MS);
         allowedDownloads.add(entry.url);

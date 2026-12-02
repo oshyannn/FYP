@@ -29,6 +29,10 @@ def finish_job(job_id, status: str, evidence: dict, ai2_dynamic: dict | None, er
     )
 
 
+def get_by_id(job_id):
+    return db.one(f"SELECT {_COLS} FROM public.dynamic_scans WHERE id = %s", (job_id,))
+
+
 def latest_for_history(user_id, history_id):
     return db.one(
         f"SELECT {_COLS} FROM public.dynamic_scans "

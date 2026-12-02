@@ -12,6 +12,7 @@ and fields added to the detector need no change in this file.
 """
 from __future__ import annotations
 
+import hmac
 import json
 import logging
 import uuid
@@ -234,3 +235,20 @@ def get_dynamic_scan(scan_id):
         return err("not_found", "Record not found.", 404)
     job = dynamic_scans.latest_for_history(g.user["id"], scan_id)
     return jsonify({"dynamic": _dynamic_json(job) if job else None})
+
+
+@bp.post("/internal/dynamic-scans/<uuid:job_id>/callback")
+def dynamic_scan_callback(job_id):
+    """Secured internal callback invoked by Azure Container Apps Job scanner workers on completion."""
+    secret = dynamic_scanner.SCANNER_CALLBACK_SECRET
+    provided = request.headers.get("X-Scanner-Token", "")
+    if not secret or not provided or not hmac.compare_digest(provided, secret):
+        return err("unauthenticated", "Invalid scanner callback token.", 401)
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return err("validation", "Expected JSON object payload.", 400)
+    ok, msg = dynamic_scanner.process_worker_payload(str(job_id), payload)
+    if not ok:
+        status_code = 404 if "not found" in msg.lower() else 400
+        return err("callback_error", msg, status_code)
+    return jsonify({"ok": True}), 200

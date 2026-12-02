@@ -17,7 +17,7 @@ def init_web(app):
 
     app.config.update(
         SECRET_KEY=config.SECRET_KEY,
-        MAX_CONTENT_LENGTH=64 * 1024,
+        MAX_CONTENT_LENGTH=4 * 1024 * 1024,      # 4 MB (allows internal dynamic scanner callback with rendered DOM)
         RATELIMIT_STORAGE_URI="memory://",       # single process; use Redis if you ever run several workers
     )
     db.init_pool(config.DATABASE_URL)
@@ -62,10 +62,34 @@ def init_web(app):
     from web.controllers.browser_activity import bp as browser_activity_bp
     app.register_blueprint(browser_activity_bp)
 
+    def _origin_allowed(origin: str | None) -> bool:
+        if not origin:
+            return False
+        if origin in config.CORS_ORIGINS:
+            return True
+        if origin.startswith("chrome-extension://"):
+            return True
+        if origin in ("null", "file://", "app://.") or origin.startswith("http://127.0.0.1:") or origin.startswith("http://localhost:"):
+            return True
+        return False
+
+    @app.before_request
+    def _cors_preflight():
+        if request.method == "OPTIONS":
+            resp = app.make_default_options_response()
+            origin = request.headers.get("Origin")
+            if _origin_allowed(origin):
+                resp.headers["Access-Control-Allow-Origin"] = origin
+                resp.headers["Vary"] = "Origin"
+                resp.headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type"
+                resp.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+                resp.headers["Access-Control-Max-Age"] = "86400"
+            return resp
+
     @app.before_request
     def _load_user():
         g.user = None
-        if request.endpoint not in (None, "static"):
+        if request.endpoint not in (None, "static", "health_endpoint"):
             load_current_user()                  # no Authorization header = no database work
 
     @app.after_request
@@ -77,7 +101,7 @@ def init_web(app):
         if config.HTTPS:
             resp.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
         origin = request.headers.get("Origin")
-        if origin and origin in config.CORS_ORIGINS:          # explicit allow-list only
+        if _origin_allowed(origin):
             resp.headers["Access-Control-Allow-Origin"] = origin
             resp.headers["Vary"] = "Origin"
             resp.headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type"

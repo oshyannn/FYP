@@ -19,6 +19,13 @@ from web.db_models import dynamic_scans, scans
 log = logging.getLogger(__name__)
 
 IMAGE_NAME = os.getenv("DYNAMIC_SCANNER_IMAGE", "safebrowse-scanner:latest")
+SCANNER_MODE = os.getenv("SCANNER_MODE", "local").strip().lower()  # "local" (docker run) | "azure" (ACA Jobs)
+AZURE_SUBSCRIPTION_ID = os.getenv("AZURE_SUBSCRIPTION_ID", "").strip()
+AZURE_RESOURCE_GROUP = os.getenv("AZURE_RESOURCE_GROUP", "").strip()
+AZURE_SCANNER_JOB_NAME = os.getenv("AZURE_SCANNER_JOB_NAME", "").strip()
+AZURE_SCANNER_CONTAINER_NAME = os.getenv("AZURE_SCANNER_CONTAINER_NAME", "scanner").strip()
+SCANNER_CALLBACK_SECRET = os.getenv("SCANNER_CALLBACK_SECRET", "").strip()
+SCANNER_CALLBACK_BASE_URL = (os.getenv("SCANNER_CALLBACK_BASE_URL") or os.getenv("BASE_URL") or "").rstrip("/")
 CONTAINER_TIMEOUT_S = int(os.getenv("DYNAMIC_SCANNER_TIMEOUT_S", "55"))
 NAV_TIMEOUT_MS = int(os.getenv("SCAN_NAV_TIMEOUT_MS", "25000"))
 POST_LOAD_MS = int(os.getenv("SCAN_POST_LOAD_MS", "3000"))
@@ -367,6 +374,82 @@ def _apply_dynamic_ai2_to_scan(history_id, user_id, ai2_dyn: dict) -> None:
         log.warning("Failed to merge dynamic AI 2 into scan %s: %s", history_id, exc)
 
 
+def process_worker_payload(job_id: str, data: dict) -> tuple[bool, str]:
+    """Processes JSON output posted by an Azure Container Apps Job worker callback."""
+    job = dynamic_scans.get_by_id(job_id)
+    if not job:
+        return False, "Dynamic scan job not found."
+    if not isinstance(data, dict) or data.get("schema_version") != 1:
+        dynamic_scans.finish_job(job_id, "failed", {}, None, "Malformed worker output.", None)
+        return False, "Malformed worker output."
+    status = data.get("status") if data.get("status") in ALLOWED_STATUSES else "failed"
+    evidence, rendered_html, redirects = _normalize_evidence(data)
+    url, defaulted_https = normalize_scan_url(job["url"])
+    if defaulted_https and "Scanned using HTTPS by default (plain HTTP was not scanned)." not in evidence.get("limitations", []):
+        evidence.setdefault("limitations", []).append("Scanned using HTTPS by default (plain HTTP was not scanned).")
+    ai2_dyn = _evaluate_ai2_on_rendered_dom(rendered_html, evidence["final_url"] or url, redirects)
+    dur = int(data["duration_ms"]) if data.get("duration_ms") is not None else None
+    dynamic_scans.finish_job(job_id, status, evidence, ai2_dyn, data.get("error"), dur)
+    if ai2_dyn is not None:
+        _apply_dynamic_ai2_to_scan(job["history_id"], job["user_id"], ai2_dyn)
+    return True, ""
+
+
+def trigger_azure_job(job_id: str, url: str) -> None:
+    """Triggers an on-demand Azure Container Apps Job execution with per-scan env overrides."""
+    if not (AZURE_SUBSCRIPTION_ID and AZURE_RESOURCE_GROUP and AZURE_SCANNER_JOB_NAME):
+        raise RuntimeError(
+            "Azure scanner mode requires AZURE_SUBSCRIPTION_ID, AZURE_RESOURCE_GROUP, and AZURE_SCANNER_JOB_NAME."
+        )
+    if not (SCANNER_CALLBACK_BASE_URL and SCANNER_CALLBACK_SECRET):
+        raise RuntimeError(
+            "Azure scanner mode requires BASE_URL (or SCANNER_CALLBACK_BASE_URL) and SCANNER_CALLBACK_SECRET."
+        )
+
+    from azure.identity import DefaultAzureCredential
+    from azure.mgmt.appcontainers import ContainerAppsAPIClient
+    from azure.mgmt.appcontainers.models import EnvironmentVar, JobExecutionContainer, JobExecutionTemplate
+
+    norm_url, _ = normalize_scan_url(url)
+    effective_budget_s = min(TOTAL_BUDGET_S, max(10.0, CONTAINER_TIMEOUT_S - 10.0))
+    callback_url = f"{SCANNER_CALLBACK_BASE_URL}/api/internal/dynamic-scans/{job_id}/callback"
+
+    credential = DefaultAzureCredential()
+    client = ContainerAppsAPIClient(credential, AZURE_SUBSCRIPTION_ID)
+
+    # Inherit the deployed job's container image/name so we only override env vars per execution
+    job_def = client.jobs.get(AZURE_RESOURCE_GROUP, AZURE_SCANNER_JOB_NAME)
+    containers = (job_def.template.containers if job_def and job_def.template else None) or []
+    base_c = containers[0] if containers else None
+    c_name = (base_c.name if base_c and base_c.name else AZURE_SCANNER_CONTAINER_NAME)
+    c_image = (base_c.image if base_c and base_c.image else IMAGE_NAME)
+
+    env_overrides = [
+        EnvironmentVar(name="SCAN_ID", value=job_id),
+        EnvironmentVar(name="TARGET_URL", value=norm_url),
+        EnvironmentVar(name="SCAN_URL", value=norm_url),
+        EnvironmentVar(name="SCAN_NAV_TIMEOUT_MS", value=str(NAV_TIMEOUT_MS)),
+        EnvironmentVar(name="SCAN_POST_LOAD_MS", value=str(POST_LOAD_MS)),
+        EnvironmentVar(name="SCAN_TOTAL_BUDGET_S", value=str(effective_budget_s)),
+        EnvironmentVar(name="CALLBACK_URL", value=callback_url),
+        EnvironmentVar(name="SCANNER_CALLBACK_TOKEN", value=SCANNER_CALLBACK_SECRET),
+    ]
+    template = JobExecutionTemplate(
+        containers=[JobExecutionContainer(name=c_name, image=c_image, env=env_overrides)]
+    )
+    poller = client.jobs.begin_start(AZURE_RESOURCE_GROUP, AZURE_SCANNER_JOB_NAME, template=template)
+    poller.result(timeout=30)
+
+
+def _azure_trigger_task(job_id: str, url: str) -> None:
+    try:
+        dynamic_scans.set_running(job_id)
+        trigger_azure_job(job_id, url)
+    except Exception as exc:
+        log.exception("Azure Container Apps Job trigger failed for %s", job_id)
+        dynamic_scans.finish_job(job_id, "failed", {}, None, f"Cloud scanner trigger failed: {type(exc).__name__}", None)
+
+
 def _worker_task(job_id: str, history_id, user_id, url: str) -> None:
     try:
         dynamic_scans.set_running(job_id)
@@ -380,7 +463,10 @@ def _worker_task(job_id: str, history_id, user_id, url: str) -> None:
 
 
 def enqueue(history_id, user_id, url: str):
-    """Creates a queued dynamic scan job and submits it to the bounded thread pool."""
+    """Creates a queued dynamic scan job and runs it locally (Docker) or via Azure Container Apps Jobs."""
     job = dynamic_scans.create_job(history_id, user_id, url)
-    _EXECUTOR.submit(_worker_task, str(job["id"]), history_id, user_id, url)
+    if SCANNER_MODE == "azure":
+        _EXECUTOR.submit(_azure_trigger_task, str(job["id"]), url)
+    else:
+        _EXECUTOR.submit(_worker_task, str(job["id"]), history_id, user_id, url)
     return job

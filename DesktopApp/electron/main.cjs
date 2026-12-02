@@ -10,7 +10,14 @@ const DIST_INDEX = path.join(__dirname, "..", "dist", "index.html");
 // No built app yet (`npm run build` not run)? Then use the Vite dev server, also when the app was started by a
 // safebrowse:// link (that start has no --dev flag). Without this the window stays blank.
 const USE_DEV_SERVER = DEV || !fs.existsSync(DIST_INDEX);
-const API_BASE = (process.env.SAFEBROWSE_API || "http://127.0.0.1:5000").replace(/\/+$/, "");
+function loadConfiguredApiBase() {
+  try {
+    const cfg = JSON.parse(fs.readFileSync(path.join(__dirname, "api-config.json"), "utf8"));
+    if (cfg && typeof cfg.apiBaseUrl === "string" && cfg.apiBaseUrl.trim()) return cfg.apiBaseUrl.trim();
+  } catch { /* fallback to default */ }
+  return "http://127.0.0.1:5000";
+}
+const API_BASE = (process.env.SAFEBROWSE_API || process.env.VITE_API_BASE_URL || loadConfiguredApiBase()).replace(/\/+$/, "");
 const PROTOCOL = "safebrowse";                       // the browser extension opens the app with safebrowse://<page>
 const OPEN_PAGES = new Set(["dashboard", "history", "scanner", "saved", "sites"]);
 let pendingPage = null;                              // a page requested before the window could show it (never holds the code)
@@ -110,7 +117,7 @@ ipcMain.handle("api", async (_event, req) => {
     started = { email: emailOf(body), secret };
   }
   if ((apiPath === "/api/auth/verify-email" || apiPath === "/api/auth/complete-signup")
-      && body && pending && pending.email === emailOf(body)) {
+    && body && pending && pending.email === emailOf(body)) {
     body.device_secret = pending.secret;
   }
 
@@ -237,7 +244,7 @@ if (!app.requestSingleInstanceLock()) {
     if (USE_DEV_SERVER) {
       // The built app carries its strict policy in index.html; the dev server needs inline scripts and a websocket.
       const csp = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; " +
-                  "img-src 'self' data:; font-src 'self' data:; connect-src 'self' ws://127.0.0.1:5173; object-src 'none'";
+        "img-src 'self' data:; font-src 'self' data:; connect-src 'self' ws://127.0.0.1:5173; object-src 'none'";
       session.defaultSession.webRequest.onHeadersReceived((details, cb) => {
         cb({ responseHeaders: { ...details.responseHeaders, "Content-Security-Policy": [csp] } });
       });

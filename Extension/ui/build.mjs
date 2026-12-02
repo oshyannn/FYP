@@ -8,8 +8,17 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.dirname(fileURLToPath(import.meta.url));
-const out = path.resolve(root, "../chrome/popup");
+const chromeDir = path.resolve(root, "../chrome");
+const out = path.resolve(chromeDir, "popup");
 const require = createRequire(import.meta.url);
+const apiBase = (process.env.VITE_API_BASE_URL || "http://127.0.0.1:5000").replace(/\/+$/, "");
+
+// Keep background service worker API_BASE in sync with the popup build
+fs.writeFileSync(
+  path.join(chromeDir, "api-config.js"),
+  `// Auto-updated by Extension/ui/build.mjs when VITE_API_BASE_URL is set.\nconst API_BASE = ${JSON.stringify(apiBase)};\n`,
+  "utf8",
+);
 
 fs.rmSync(out, { recursive: true, force: true });
 fs.mkdirSync(out, { recursive: true });
@@ -23,7 +32,10 @@ await build({
   format: "iife",
   target: "chrome110",
   jsx: "automatic",
-  define: { "process.env.NODE_ENV": '"production"' },
+  define: {
+    "process.env.NODE_ENV": '"production"',
+    "__SAFEBROWSE_API_BASE__": JSON.stringify(apiBase),
+  },
   legalComments: "none",
   logLevel: "warning",
 });
